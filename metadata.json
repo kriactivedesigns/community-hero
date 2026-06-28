@@ -1,0 +1,10 @@
+{
+  "name": "Community Hero",
+  "description": "A civic reporting web app for reporting municipal issues, leveraging Gemini API for multimodal analysis and Firebase for real-time tracking.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

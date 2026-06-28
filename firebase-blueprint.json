@@ -1,0 +1,45 @@
+{
+  "collections": [
+    {
+      "name": "users",
+      "description": "Stores user profiles and reputation scores.",
+      "fields": {
+        "email": "string",
+        "hero_score": "number",
+        "created_at": "timestamp"
+      }
+    },
+    {
+      "name": "incidents",
+      "description": "Stores civic incidents reported by users.",
+      "fields": {
+        "reporter_id": "string",
+        "category": "string",
+        "description": "string",
+        "geo_cluster_id": "string",
+        "latitude": "number",
+        "longitude": "number",
+        "media_url_initial": "string",
+        "media_url_resolved": "string",
+        "current_status": "string",
+        "assigned_department": "string",
+        "created_at": "timestamp",
+        "verified_at": "timestamp",
+        "resolved_at": "timestamp",
+        "closed_at": "timestamp",
+        "pii_redactions": "map"
+      }
+    },
+    {
+      "name": "voting_ledger",
+      "description": "Stores community votes on incidents.",
+      "fields": {
+        "incident_id": "string",
+        "user_id": "string",
+        "vote_type": "string",
+        "calculated_weight_applied": "number",
+        "timestamp": "timestamp"
+      }
+    }
+  ]
+}
