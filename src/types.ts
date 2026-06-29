@@ -3,9 +3,13 @@ export type IncidentStatus =
   | 'AI_Processed' 
   | 'Community_Verified' 
   | 'Assigned' 
+  | 'In Progress'
+  | 'Rejected'
+  | 'Appealed'
   | 'Marked_Resolved' 
   | 'Closed' 
-  | 'Disputed';
+  | 'Disputed'
+  | 'Auto_Dropped';
 
 export interface User {
   user_id: string;
@@ -13,6 +17,7 @@ export interface User {
   role: 'citizen' | 'ministry';
   state?: string;
   hero_score: number;
+  reputation?: number;
   created_at: number; // timestamp
 }
 
@@ -22,8 +27,8 @@ export interface Incident {
   category: string;
   description: string;
   geo_cluster_id: string;
-  latitude: number;
-  longitude: number;
+  latitude: number | string;
+  longitude: number | string;
   state?: string;
   media_url_initial: string;
   media_url_resolved?: string;
@@ -38,6 +43,8 @@ export interface Incident {
     coordinates_normalized: number[];
   }[];
   score?: number;
+  trustScore?: number;
+  rttSeconds?: number;
   upvoted_by?: string[];
   downvoted_by?: string[];
   location?: {

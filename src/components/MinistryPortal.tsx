@@ -1,10 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { collection, query, onSnapshot, orderBy, doc, updateDoc, where } from 'firebase/firestore';
+import { collection, query, onSnapshot, orderBy, doc, updateDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { db, storage } from '../lib/firebase';
+import { db, storage, auth } from '../lib/firebase';
 import { Incident } from '../types';
-import { LayoutDashboard, CheckCircle2, AlertCircle, Clock, Loader2, Upload, Layout, ShieldCheck, User, LogOut, ChevronRight, Search, MapPin } from 'lucide-react';
+import { LayoutDashboard, CheckCircle2, AlertCircle, Clock, Loader2, Upload, Layout, ShieldCheck, User, LogOut, ChevronRight, Search, MapPin, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { cn } from '../lib/utils';
+import ImageWithFallback from './ImageWithFallback';
+import { 
+  transitionToAssignedWithTrigger, 
+  transitionToResolvedWithTrigger, 
+  updateIncidentStatusWithTrigger, 
+  adjustUserReputation 
+} from '../lib/triggers';
 
 export default function MinistryPortal({ userState }: { userState?: string }) {
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -33,22 +40,37 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
   ];
 
   useEffect(() => {
+    console.log("MinistryPortal userState prop:", userState);
     const q = query(collection(db, 'incidents'), orderBy('created_at', 'desc'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       let data: Incident[] = [];
       snapshot.forEach((d) => data.push({ incident_id: d.id, ...d.data() } as Incident));
       
       // Client-side filtering to guarantee state isolation
-      if (userState) {
-        data = data.filter(inc => inc.state === userState);
+      if (userState && userState !== 'All') {
+        const targetState = userState.toLowerCase().trim();
+        data = data.filter(inc => {
+          const incState = (inc.state || '').toLowerCase().trim();
+          return incState === targetState;
+        });
       } else {
-        data = data.filter(inc => inc.state === 'Unknown');
+        // Strict enforcement: if no state is specified for this ministry user, do not leak other states.
+        data = [];
       }
       
       setIncidents(data);
     });
     return unsubscribe;
   }, [userState]);
+
+  useEffect(() => {
+    if (selectedIncident) {
+      const updated = incidents.find(inc => inc.incident_id === selectedIncident.incident_id);
+      if (updated) {
+        setSelectedIncident(updated);
+      }
+    }
+  }, [incidents, selectedIncident?.incident_id]);
 
   const handleMarkResolved = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || !e.target.files[0] || !selectedIncident?.incident_id) return;
@@ -57,27 +79,17 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
     setUploading(true);
     setUploadError(null);
     try {
-      const formData = new FormData();
-      formData.append('image', file);
-      
-      const uploadResponse = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      
-      if (!uploadResponse.ok) {
-        throw new Error("Upload failed on server.");
-      }
-      
-      const uploadData = await uploadResponse.json();
-      const downloadURL = uploadData.url;
+      // Upload Case Resolution image directly to Firebase Storage
+      const fileExtension = file.name.split('.').pop() || 'jpg';
+      const storageRef = ref(storage, `resolutions/${Date.now()}_${Math.random().toString(36).substring(2, 10)}.${fileExtension}`);
+      const uploadResult = await uploadBytes(storageRef, file);
+      const downloadURL = await getDownloadURL(uploadResult.ref);
 
-      const incidentRef = doc(db, 'incidents', selectedIncident.incident_id);
-      await updateDoc(incidentRef, {
-        current_status: 'Marked_Resolved',
-        media_url_resolved: downloadURL,
-        resolved_at: Date.now()
-      });
+      await transitionToResolvedWithTrigger(
+        selectedIncident.incident_id, 
+        downloadURL, 
+        auth.currentUser?.uid || 'ministry'
+      );
       setSelectedIncident(null);
     } catch (error: any) {
       console.error("Error marking resolved:", error);
@@ -94,11 +106,11 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
   const handleMarkResolvedNoProof = async () => {
     if (!selectedIncident?.incident_id) return;
     try {
-      const incidentRef = doc(db, 'incidents', selectedIncident.incident_id);
-      await updateDoc(incidentRef, {
-        current_status: 'Marked_Resolved',
-        resolved_at: Date.now()
-      });
+      await transitionToResolvedWithTrigger(
+        selectedIncident.incident_id, 
+        null, 
+        auth.currentUser?.uid || 'ministry'
+      );
       setSelectedIncident(null);
     } catch (error) {
       console.error("Error marking resolved:", error);
@@ -108,14 +120,34 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
   const handleReject = async () => {
     if (!selectedIncident?.incident_id) return;
     try {
-      const incidentRef = doc(db, 'incidents', selectedIncident.incident_id);
-      await updateDoc(incidentRef, {
-        current_status: 'Disputed',
+      const actorId = auth.currentUser?.uid || 'ministry';
+      await updateIncidentStatusWithTrigger(selectedIncident.incident_id, 'Rejected', actorId, {
         resolved_at: Date.now()
       });
+
+      // Deduct reporter reputation by 50 ensuring floor bounds
+      if (selectedIncident.reporter_id) {
+        await adjustUserReputation(selectedIncident.reporter_id, -50, actorId);
+      }
+
       setSelectedIncident(null);
     } catch (error) {
       console.error("Error rejecting:", error);
+    }
+  };
+
+  const handleAccept = async () => {
+    if (!selectedIncident?.incident_id) return;
+    try {
+      const actorId = auth.currentUser?.uid || 'ministry';
+      await transitionToAssignedWithTrigger(selectedIncident.incident_id, actorId);
+      
+      setSelectedIncident({
+        ...selectedIncident, 
+        current_status: 'Assigned'
+      });
+    } catch (error) {
+      console.error("Error accepting:", error);
     }
   };
 
@@ -134,7 +166,7 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
   };
 
   const filteredIncidents = incidents.filter(i => {
-    const isResolved = ['Marked_Resolved', 'Resolved', 'Closed'].includes(i.current_status);
+    const isResolved = ['Marked_Resolved', 'Resolved', 'Closed', 'Rejected'].includes(i.current_status);
     const matchesTab = activeTab === 'Resolved' ? isResolved : !isResolved;
     const matchesDept = filterDepartment === 'All' || i.assigned_department === filterDepartment;
     const locationName = i.location?.name || i.geo_cluster_id || '';
@@ -286,6 +318,9 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
                     <span className="bg-slate-100 text-slate-600 text-[10px] font-black uppercase px-2 py-1 rounded">
                       {incident.category}
                     </span>
+                    <span className="bg-purple-100 text-purple-600 text-[10px] font-black uppercase px-2 py-1 rounded ml-1">
+                      {incident.state || 'NO STATE'}
+                    </span>
                     <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
                       <Clock className="w-3 h-3" /> {new Date(incident.created_at).toLocaleDateString()}
                     </span>
@@ -295,8 +330,12 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
                     <div className="flex-1">
                       <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">{incident.description}</p>
                     </div>
-                    <div className="w-16 h-16 rounded-lg overflow-hidden bg-slate-100 shrink-0 border border-slate-200">
-                      <img src={incident.media_url_initial} alt="Preview" className="w-full h-full object-cover" />
+                    <div className="w-16 h-16 rounded-lg overflow-hidden shrink-0">
+                      <ImageWithFallback 
+                        src={incident.media_url_initial} 
+                        alt="Preview" 
+                        fallbackText=""
+                      />
                     </div>
                   </div>
                   
@@ -340,7 +379,7 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
                       </span>
                       <span className="flex items-center gap-1.5 text-xs font-bold text-slate-400">
                         <MapPin className="w-4 h-4" /> 
-                        {selectedIncident.latitude.toFixed(4)}, {selectedIncident.longitude.toFixed(4)}
+                        {typeof selectedIncident.latitude === 'number' ? selectedIncident.latitude.toFixed(4) : selectedIncident.latitude}, {typeof selectedIncident.longitude === 'number' ? selectedIncident.longitude.toFixed(4) : selectedIncident.longitude}
                       </span>
                     </div>
                     <h2 className="text-xl font-bold text-slate-900 tracking-tight">
@@ -351,8 +390,12 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
                   <div className="lg:col-span-2 space-y-8">
-                    <div className="aspect-video rounded-2xl overflow-hidden bg-slate-100 border border-slate-200">
-                      <img src={selectedIncident.media_url_initial} alt="Incident Visual" className="w-full h-full object-contain" />
+                    <div className="aspect-video rounded-2xl overflow-hidden">
+                      <ImageWithFallback 
+                        src={selectedIncident.media_url_initial} 
+                        alt="Incident Visual" 
+                        fallbackText="No visual attachment provided with report"
+                      />
                     </div>
                     
                     <div className="space-y-4">
@@ -400,6 +443,51 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
                     </div>
 
                     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+                      <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4">Community Verification Audit</h4>
+                      <div className="space-y-4">
+                        <div className="flex justify-between items-center">
+                          <span className="text-xs text-slate-500">Trust Score</span>
+                          <span className={cn(
+                            "px-2.5 py-1 text-xs font-bold rounded-lg",
+                            (selectedIncident.trustScore !== undefined ? selectedIncident.trustScore : 10) >= 85 ? "bg-emerald-50 text-emerald-700" :
+                            (selectedIncident.trustScore !== undefined ? selectedIncident.trustScore : 10) <= 5 ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-700"
+                          )}>
+                            {selectedIncident.trustScore !== undefined ? selectedIncident.trustScore : 10}%
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 flex items-center gap-2">
+                            <ThumbsUp className="w-3.5 h-3.5 text-emerald-600" />
+                            <div>
+                              <div className="text-xs font-bold text-slate-800">{selectedIncident.upvoted_by?.length || 0}</div>
+                              <div className="text-[9px] text-slate-400 uppercase font-black tracking-wider">Agreed</div>
+                            </div>
+                          </div>
+
+                          <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 flex items-center gap-2">
+                            <ThumbsDown className="w-3.5 h-3.5 text-red-500" />
+                            <div>
+                              <div className="text-xs font-bold text-slate-800">{selectedIncident.downvoted_by?.length || 0}</div>
+                              <div className="text-[9px] text-slate-400 uppercase font-black tracking-wider">Disagreed</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
+                          <ShieldCheck className="w-4 h-4 text-blue-500" />
+                          <span className="text-xs font-bold text-slate-700">
+                            {(selectedIncident.upvoted_by?.length || 0) >= 3 
+                              ? "Community Verified & Credible" 
+                              : (selectedIncident.upvoted_by?.length || 0) > 0 
+                                ? "Verified by Local Citizens" 
+                                : "Awaiting Community Verification"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
                       <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4">Resolution Actions</h4>
                       {activeTab === 'Unresolved' ? (
                         <div className="space-y-3">
@@ -409,26 +497,45 @@ export default function MinistryPortal({ userState }: { userState?: string }) {
                               {uploadError}
                             </div>
                           )}
-                          <input type="file" accept="image/*" className="hidden" ref={fileInputRef} onChange={handleMarkResolved} />
-                          <button 
-                            disabled={uploading}
-                            onClick={() => fileInputRef.current?.click()}
-                            className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl font-bold text-sm flex justify-center items-center gap-2 transition-all shadow-lg shadow-blue-200"
-                          >
-                            {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                            Submit Resolution Proof
-                          </button>
-                          <button onClick={handleReject} className="w-full py-3 bg-red-50 hover:bg-red-100 text-red-700 border border-red-100 rounded-xl font-bold text-sm transition-colors">
-                            Reject & Close
-                          </button>
+                          {selectedIncident.current_status !== 'In Progress' && selectedIncident.current_status !== 'Assigned' ? (
+                            <>
+                              <button 
+                                onClick={handleAccept}
+                                className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl font-bold text-sm transition-all shadow-lg shadow-blue-200"
+                              >
+                                Accept Issue
+                              </button>
+                              {selectedIncident.current_status !== 'Appealed' && (
+                                <button onClick={handleReject} className="w-full py-3 bg-red-50 hover:bg-red-100 text-red-700 border border-red-100 rounded-xl font-bold text-sm transition-colors">
+                                  Reject
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <input type="file" accept="image/*" className="hidden" ref={fileInputRef} onChange={handleMarkResolved} />
+                              <button 
+                                disabled={uploading}
+                                onClick={() => fileInputRef.current?.click()}
+                                className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl font-bold text-sm flex justify-center items-center gap-2 transition-all shadow-lg shadow-blue-200"
+                              >
+                                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                                Submit Resolution Proof
+                              </button>
+                            </>
+                          )}
                         </div>
                       ) : (
                         <div className="space-y-4">
                           <div className="flex items-center gap-2 text-green-600 font-bold text-sm">
                             <ShieldCheck className="w-4 h-4" /> Case Resolved
                           </div>
-                          <div className="aspect-square rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
-                            <img src={selectedIncident.media_url_resolved} alt="Resolution" className="w-full h-full object-cover" />
+                          <div className="aspect-square rounded-xl overflow-hidden">
+                            <ImageWithFallback 
+                              src={selectedIncident.media_url_resolved} 
+                              alt="Resolution" 
+                              fallbackText="No resolution photo available"
+                            />
                           </div>
                           <div className="text-[10px] text-slate-400 font-bold uppercase">
                             Resolved on {new Date(selectedIncident.resolved_at!).toLocaleDateString()}

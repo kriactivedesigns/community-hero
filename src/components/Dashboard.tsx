@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { collection, query, onSnapshot, where, orderBy, doc, updateDoc, getDoc, runTransaction } from 'firebase/firestore';
+import { collection, query, onSnapshot, orderBy, doc, getDoc } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { Incident } from '../types';
-import { MapPin, TrendingUp, Clock, FileText, CheckCircle, AlertTriangle, ThumbsUp, ThumbsDown, ChevronRight } from 'lucide-react';
+import { MapPin, Clock, ThumbsUp, ThumbsDown, ChevronRight } from 'lucide-react';
 import { cn } from '../lib/utils';
 import LocationPicker from './LocationPicker';
+import ImageWithFallback from './ImageWithFallback';
+import { applyVoteWithTrigger, updateIncidentStatusWithTrigger } from '../lib/triggers';
 
 function LocationSearch({ 
   location, 
@@ -78,7 +80,7 @@ export default function Dashboard({
       });
       if (globalLocation) {
         data = data.filter(i => {
-          if (!i.latitude || !i.longitude) return false;
+          if (typeof i.latitude !== 'number' || typeof i.longitude !== 'number') return false;
           const dist = getDistance(globalLocation.lat, globalLocation.lng, i.latitude, i.longitude);
           return dist <= searchRadiusKm;
         });
@@ -91,50 +93,26 @@ export default function Dashboard({
   const handleVote = async (incident: Incident, voteType: 'up' | 'down') => {
     if (!currentUserId || !incident.incident_id) return;
     
-    const incidentRef = doc(db, 'incidents', incident.incident_id);
-    
     try {
-      await runTransaction(db, async (transaction) => {
-        const incidentDoc = await transaction.get(incidentRef);
-        if (!incidentDoc.exists()) throw "Document does not exist!";
-        
-        const data = incidentDoc.data() as Incident;
-        const upvotedBy = data.upvoted_by || [];
-        const downvotedBy = data.downvoted_by || [];
-        let score = data.score || 0;
-
-        // If already voted the same way, do nothing or remove vote?
-        // Let's implement simple logic: remove old vote, apply new vote
-        let newUpvoted = upvotedBy.filter(id => id !== currentUserId);
-        let newDownvoted = downvotedBy.filter(id => id !== currentUserId);
-        
-        // Remove previous vote impact
-        if (upvotedBy.includes(currentUserId)) score -= userRating;
-        if (downvotedBy.includes(currentUserId)) score += userRating;
-
-        if (voteType === 'up' && !upvotedBy.includes(currentUserId)) {
-          newUpvoted.push(currentUserId);
-          score += userRating;
-        } else if (voteType === 'down' && !downvotedBy.includes(currentUserId)) {
-          newDownvoted.push(currentUserId);
-          score -= userRating;
-        }
-
-        transaction.update(incidentRef, {
-          upvoted_by: newUpvoted,
-          downvoted_by: newDownvoted,
-          score: score
-        });
-      });
+      const isUpvoted = incident.upvoted_by?.includes(currentUserId);
+      const isDownvoted = incident.downvoted_by?.includes(currentUserId);
+      
+      let finalVote: 'UPVOTE' | 'DOWNVOTE' | null = null;
+      if (voteType === 'up') {
+        finalVote = isUpvoted ? null : 'UPVOTE';
+      } else {
+        finalVote = isDownvoted ? null : 'DOWNVOTE';
+      }
+      
+      await applyVoteWithTrigger(incident.incident_id, currentUserId, finalVote);
     } catch (e) {
-      console.error("Transaction failed: ", e);
+      console.error("Voting failed: ", e);
     }
   };
 
   const handleReopen = async (incidentId: string) => {
     try {
-      await updateDoc(doc(db, 'incidents', incidentId), {
-        current_status: 'Reported',
+      await updateIncidentStatusWithTrigger(incidentId, 'Reported', currentUserId || 'system', {
         resolved_at: null,
         closed_at: null,
         media_url_resolved: null
@@ -164,7 +142,7 @@ export default function Dashboard({
           <LocationSearch location={globalLocation} onClick={() => setShowLocationPicker(true)} />
         </div>
         <div className="bg-blue-50 text-blue-700 px-3 py-1 rounded-full text-xs font-bold">
-          ⭐ {userScore} XP
+          ⭐ {userScore} Reputation
         </div>
       </div>
 
@@ -298,10 +276,12 @@ export default function Dashboard({
                       className="flex gap-3 flex-1 min-w-0 cursor-pointer"
                       onClick={() => onAudit(incident.incident_id!)}
                     >
-                      <div className="w-16 h-16 bg-gray-200 rounded-lg overflow-hidden flex-shrink-0">
-                        {incident.media_url_initial && (
-                          <img src={incident.media_url_initial} alt="Issue" className="w-full h-full object-cover" />
-                        )}
+                      <div className="w-16 h-16 rounded-lg overflow-hidden flex-shrink-0">
+                        <ImageWithFallback 
+                          src={incident.media_url_initial} 
+                          alt="Issue" 
+                          fallbackText=""
+                        />
                       </div>
                       <div className="flex-1 min-w-0 flex flex-col justify-center pr-2">
                         <div className="flex items-center gap-2 mb-1">
@@ -310,9 +290,18 @@ export default function Dashboard({
                             "text-[9px] uppercase font-bold tracking-wide px-1.5 py-0.5 rounded-sm whitespace-nowrap",
                             incident.current_status === 'Closed' ? "bg-emerald-100 text-emerald-700" :
                             incident.current_status === 'Marked_Resolved' ? "bg-blue-100 text-blue-700" :
+                            incident.current_status === 'Rejected' ? "bg-red-100 text-red-700" :
+                            incident.current_status === 'Appealed' ? "bg-indigo-100 text-indigo-700" :
                             "bg-amber-100 text-amber-700"
                           )}>
                             {incident.current_status.replace('_', ' ')}
+                          </span>
+                          <span className={cn(
+                            "text-[9px] uppercase font-bold tracking-wide px-1.5 py-0.5 rounded-sm whitespace-nowrap border",
+                            (incident.trustScore !== undefined ? incident.trustScore : 10) >= 85 ? "bg-emerald-50 text-emerald-700 border-emerald-100" :
+                            (incident.trustScore !== undefined ? incident.trustScore : 10) <= 5 ? "bg-red-50 text-red-700 border-red-100" : "bg-blue-50 text-blue-700 border-blue-100"
+                          )}>
+                            TS: {incident.trustScore !== undefined ? incident.trustScore : 10}%
                           </span>
                         </div>
                         <p className="text-[10px] text-gray-500 line-clamp-1">{incident.description}</p>

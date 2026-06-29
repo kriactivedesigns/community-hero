@@ -1,9 +1,10 @@
 import React, { useState, useRef } from 'react';
 import { Camera, Image as ImageIcon, Loader2, Send } from 'lucide-react';
-import { collection, addDoc } from 'firebase/firestore';
-import { db, auth } from '../lib/firebase';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { auth, storage } from '../lib/firebase';
 import { Incident } from '../types';
 import { INDIAN_STATES } from '../lib/constants';
+import { createIncidentWithTrigger } from '../lib/triggers';
 
 export default function ReportIssue({ 
   onBack,
@@ -51,7 +52,7 @@ export default function ReportIssue({
       
       if (!response.ok) throw new Error('API Error');
       const data = await response.json();
-      setAnalysisResult({ ...data, state: globalLocation?.state || data.state });
+      setAnalysisResult({ ...data, state: data.state && data.state !== 'Unknown' ? data.state : (globalLocation?.state || INDIAN_STATES[10]) });
     } catch (error) {
       console.error("Error analyzing image:", error);
       // Fallback for demo purposes if backend fails
@@ -76,23 +77,13 @@ export default function ReportIssue({
       let downloadURL = `https://images.unsplash.com/photo-1515162816999-a0c47dc192f7?auto=format&fit=crop&q=80&w=400`; // Default placeholder
       
       try {
-        // 1. Upload Image to our local backend
-        const formData = new FormData();
-        formData.append('image', file);
-        
-        const uploadResponse = await fetch('/api/upload', {
-          method: 'POST',
-          body: formData,
-        });
-        
-        if (uploadResponse.ok) {
-          const uploadData = await uploadResponse.json();
-          downloadURL = uploadData.url;
-        } else {
-          console.warn("Backend upload failed, using fallback image.");
-        }
+        // Upload Image directly to Firebase Storage
+        const fileExtension = file.name.split('.').pop() || 'jpg';
+        const storageRef = ref(storage, `incidents/${Date.now()}_${Math.random().toString(36).substring(2, 10)}.${fileExtension}`);
+        const uploadResult = await uploadBytes(storageRef, file);
+        downloadURL = await getDownloadURL(uploadResult.ref);
       } catch (uploadError) {
-        console.warn("Upload request failed, using fallback image.", uploadError);
+        console.warn("Firebase storage upload failed, using fallback image.", uploadError);
       }
 
       // 2. Create Incident Record
@@ -104,9 +95,9 @@ export default function ReportIssue({
         current_status: 'Reported',
         state: analysisResult.state,
         media_url_initial: downloadURL,
-        geo_cluster_id: globalLocation?.name || 'Local Area',
-        latitude: globalLocation?.lat || (12.9784 + (Math.random() - 0.5) * 0.01),
-        longitude: globalLocation?.lng || (77.6408 + (Math.random() - 0.5) * 0.01),
+        geo_cluster_id: globalLocation?.name || 'Unknown',
+        latitude: globalLocation?.lat || 'Unknown',
+        longitude: globalLocation?.lng || 'Unknown',
         created_at: Date.now(),
         pii_redactions: analysisResult.pii_redaction_bounding_boxes || [],
         location: {
@@ -114,7 +105,7 @@ export default function ReportIssue({
         }
       };
 
-      await addDoc(collection(db, 'incidents'), incident);
+      await createIncidentWithTrigger(incident);
       onBack();
     } catch (error) {
       console.error("Error submitting:", error);

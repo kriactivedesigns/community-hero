@@ -41,6 +41,7 @@ export default function Login() {
           role,
           ...(role === 'ministry' ? { state: stateName } : {}),
           hero_score: 100,
+          reputation: 100,
           created_at: Date.now()
         });
       }
@@ -66,11 +67,11 @@ export default function Login() {
     <div className="min-h-screen bg-[#F8F9FA] flex flex-col items-center justify-center p-4">
       <div className="bg-white p-8 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_2px_rgba(0,0,0,0.06)] border border-gray-100 max-w-sm w-full">
         <div className="flex flex-col items-center text-center mb-8">
-          <div className="w-16 h-16 bg-blue-50 text-[#1A73E8] rounded-2xl flex items-center justify-center mb-6">
-            <ShieldCheck className="w-8 h-8" />
+          <div className="w-12 h-12 bg-blue-50 text-[#1A73E8] rounded-2xl flex items-center justify-center mb-4">
+            <ShieldCheck className="w-6 h-6" />
           </div>
-          <h1 className="text-2xl font-extrabold mb-2">Community Hero</h1>
-          <p className="text-gray-500 text-sm">Civic reporting and resolution platform.</p>
+          <h1 className="text-xl font-extrabold mb-1">Community Hero</h1>
+          <p className="text-gray-500 text-xs">Civic reporting and resolution platform.</p>
         </div>
 
         {error && (

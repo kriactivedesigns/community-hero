@@ -129,23 +129,25 @@ export default function App() {
       <header className="bg-white px-4 py-3 flex items-center justify-between sticky top-0 z-50 border-b border-gray-100">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 text-[#1A73E8]" />
-          <h1 className="font-extrabold text-lg tracking-tight">Community Hero</h1>
+          <h1 className="font-extrabold text-base tracking-tight">Community Hero</h1>
         </div>
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-gray-600 font-medium mr-2">{user.email}</span>
-          {userRole === 'citizen' && (
-            <span className="px-3 py-1 rounded-full font-bold bg-blue-50 text-blue-700 text-xs">Citizen</span>
-          )}
-          {userRole === 'ministry' && (
-            <span className="px-3 py-1 rounded-full font-bold bg-blue-50 text-blue-700 text-xs">Ministry</span>
-          )}
-          <button 
-            onClick={handleLogout}
-            className="ml-1 p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
-            title="Sign Out"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+        <div className="flex flex-col items-end mr-3">
+          <div className="flex items-center gap-2 text-sm">
+            {userRole === 'citizen' && (
+              <span className="px-3 py-1 rounded-full font-bold bg-blue-50 text-blue-700 text-xs">Citizen</span>
+            )}
+            {userRole === 'ministry' && (
+              <span className="px-3 py-1 rounded-full font-bold bg-blue-50 text-blue-700 text-xs">Ministry</span>
+            )}
+            <button 
+              onClick={handleLogout}
+              className="ml-1 p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
+              title="Sign Out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+          <span className="text-gray-500 text-[10px] mt-1 pr-9">{user.email}</span>
         </div>
       </header>
 
